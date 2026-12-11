@@ -58,6 +58,19 @@ xterm 的原始屏幕并不适合直接喂模型：夹着大量颜色/光标转�
 
 原因：侧栏把没选中的浏览器标签收进后台时，webview 仍留在 DOM 里（宽度为 0），兜底逻辑会把它当成「最后一个」读回来——模型就会拿到用户根本没在看的页面。宁可给 `null`，也不给错的那一页。
 
+### 读的是哪个会话
+
+`sidebar_read` 读**调用者自己的会话**（宿主从 `exec.agent.session.id` 取到，随命令下发），而不是「屏幕上那个会话」。这样同一对话里连续两次读取的 `sessionId` 稳定，也不会读到别人那条会话的侧栏。
+
+代价是可见性：侧栏 DOM 只为屏幕上的会话渲染，所以当目标会话不在屏幕上时——
+
+- `tabs` 照常返回（`openTabs` 是全局快照，按 sessionId 过滤即可）；
+- `active` / `expanded` 给 `null`（`active()` 描述的是屏幕窗格，不能张冠李戴）；
+- `page` 给 `null`（webview 不存在）；
+- `right.visible` 为 `false`，`right.mountedSessionId` 是屏幕上那个会话，模型据此知道「界面切走了」，而不是以为用户没开东西。
+
+不指定会话时（手写 curl、老宿主）才退回屏幕会话，`visible` 为 `true`。
+
 ## 能读到什么
 
 | 你在看的东西 | 能读到 | 说明 |
@@ -74,6 +87,8 @@ xterm 的原始屏幕并不适合直接喂模型：夹着大量颜色/光标转�
   "page": { "title": "…", "url": "https://…", "text": "…", "chars": 1235 },
   "right": {
     "sessionId": "session-…",
+    "mountedSessionId": "session-…",
+    "visible": true,
     "expanded": true,
     "active": { "id": "tab5", "type": "browser", "title": "浏览器", "path": "sidebar://browser/…" },
     "tabs": [
@@ -139,6 +154,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin.ps1 -Ver
 ```sh
 # 3) 终端文本三道处理的单元测试（stripAnsi / capScreen / screenDelta）
 node scripts/test-text-helpers.mjs
+
+# 4) 会话归属回归测试（读调用者会话 / visible / active 为空）
+node scripts/test-session-scope.mjs
 ```
 
 两个容易踩的坑：
@@ -165,6 +183,7 @@ node scripts/test-text-helpers.mjs
 
 ## 更新日志
 
+- **1.1.1** — 修复「读错会话」：`sidebar_read` 原先以 `sidebarRight.mounted`（屏幕上的会话）为读取目标，用户切到别的会话/窗口时会读到别人那条会话的侧栏、同对话内两次读取的 `sessionId` 还会跳变。现在宿主把 `exec.agent.session.id` 随命令下发，客户端按**调用者自己的会话**取数据；新增 `right.mountedSessionId` 与 `right.visible`，非屏幕会话时 `active`/`expanded` 如实给 `null`、页面正文不读（该 webview 未渲染）。HTTP 侧可用 `?session=<id>` / `{"session":"<id>"}` 指定会话。新增 `scripts/test-session-scope.mjs`（7 项回归）。
 - **1.1.0** — 终端读取改为省上下文的形态：屏幕去 ANSI、首次之后只回增量（`delta`，可用 `delta:false` 要全屏）、单终端上限 500 行 / 2 万字；新增 `scripts/test-text-helpers.mjs`；在 DSH 0.2.2-rc.3 上端到端实测通过。
 - **1.0.1** — 修复客户端模块注册 id 与包名不一致（此前任何宿主上客户端都不会加载，表现为 `capture timed out`）；`tabs[].id` 改用真实 `tabId`；新增 `right.active`（当前选中标签）与 `right.expanded`；网页正文改为严格模式（非 browser 标签或侧栏收起时返回 `null`）。
 - **1.0.0** — 首个版本。

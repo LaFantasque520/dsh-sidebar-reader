@@ -58,6 +58,19 @@ The page is read only when **the active tab is a browser** *and* **the column is
 
 Why: when a sidebar browser tab moves to the background, its webview stays in the DOM with zero width, and the fallback picker would still return it — the model would receive a page the user is not looking at. `null` is better than the wrong page.
 
+### Which session is read
+
+`sidebar_read` reads **the calling session** (the host takes it from `exec.agent.session.id` and sends it with the command), not "whichever session is on screen". Two reads in the same conversation therefore report the same `sessionId`, and you never get another conversation's sidebar.
+
+The cost is visibility: the sidebar DOM exists only for the session on screen, so when the target session is not that one —
+
+- `tabs` still list normally (`openTabs` is a global snapshot, filtered by `sessionId`);
+- `active` / `expanded` are `null` (`active()` describes the on-screen pane, not this one);
+- `page` is `null` (no webview rendered);
+- `right.visible` is `false` and `right.mountedSessionId` names the session that *is* on screen, so you can tell "the user switched windows" from "the user has nothing open".
+
+Without an explicit session (hand-written curl, older host) it falls back to the on-screen session, with `visible: true`.
+
 ## What you get
 
 | What you are looking at | Readable | Notes |
@@ -74,6 +87,8 @@ Why: when a sidebar browser tab moves to the background, its webview stays in th
   "page": { "title": "…", "url": "https://…", "text": "…", "chars": 1235 },
   "right": {
     "sessionId": "session-…",
+    "mountedSessionId": "session-…",
+    "visible": true,
     "expanded": true,
     "active": { "id": "tab5", "type": "browser", "title": "Browser", "path": "sidebar://browser/…" },
     "tabs": [
@@ -139,6 +154,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin.ps1 -Ver
 ```sh
 # 3) Unit tests for the terminal text passes (stripAnsi / capScreen / screenDelta)
 node scripts/test-text-helpers.mjs
+
+# 4) Session-scoping regressions (caller session wins, visible/active behaviour)
+node scripts/test-session-scope.mjs
 ```
 
 Two traps worth knowing:
@@ -165,6 +183,7 @@ Two traps worth knowing:
 
 ## Changelog
 
+- **1.1.1** — fixed reading the wrong session: `sidebar_read` used `sidebarRight.mounted` (the session on screen) as its target, so switching windows made it read another conversation's sidebar and the reported `sessionId` jumped between reads. The host now sends `exec.agent.session.id`, and the client reads **the caller's own session**; new `right.mountedSessionId` and `right.visible` make the difference explicit, `active`/`expanded` are `null` for a non-visual session and page text is skipped (no webview). HTTP callers can pass `?session=<id>` / `{"session":"<id>"}`. Adds `scripts/test-session-scope.mjs` (7 regressions).
 - **1.1.0** — terminal reads are now context-cheap: screens are ANSI-stripped, incremental after the first read (`delta`, with a `delta:false` escape hatch), and capped at 500 lines / 20 000 chars per terminal; added `scripts/test-text-helpers.mjs`; verified end-to-end on DSH 0.2.2-rc.3.
 - **1.0.1** — fixed the client module registration id not matching the package name (previously the client never loaded on any host, surfacing as `capture timed out`); `tabs[].id` now carries the real `tabId`; added `right.active` (the active tab) and `right.expanded`; web page text is now strict mode (`null` unless a browser tab is active and the column is expanded).
 - **1.0.0** — first release.
